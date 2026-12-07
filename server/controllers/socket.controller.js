@@ -2,6 +2,7 @@ import { SOCKET_EVENTS } from "../config/constants.js";
 import { RoomService } from "../services/room.service.js";
 import { SyncService } from "../services/sync.service.js";
 import { roomModel } from "../models/room.model.js";
+import { sanitizeUsername } from "../utils/helpers.js";
 import { logger } from "../utils/logger.js";
 
 export function registerSocketHandlers(io, socket) {
@@ -11,9 +12,13 @@ export function registerSocketHandlers(io, socket) {
   logger.info(`[+] Client connected: ${socket.id}`);
 
   // 1. JOIN ROOM
-  socket.on(SOCKET_EVENTS.JOIN_ROOM, async ({ roomCode: rawRoomCode, username, hostToken }) => {
+  socket.on(SOCKET_EVENTS.JOIN_ROOM, async ({ roomCode: rawRoomCode, username: rawUsername, hostToken }) => {
     const roomCode = typeof rawRoomCode === "string" ? rawRoomCode.trim().toUpperCase() : "";
-    if (!roomCode || !username) return;
+    const username = sanitizeUsername(rawUsername);
+    if (!roomCode || !username) {
+      socket.emit(SOCKET_EVENTS.JOIN_ERROR, { message: "Valid room code and display name are required." });
+      return;
+    }
 
     const result = await RoomService.handleUserJoin({
       roomCode,
@@ -28,7 +33,7 @@ export function registerSocketHandlers(io, socket) {
     }
 
     currentRoom = roomCode;
-    currentUsername = username.trim();
+    currentUsername = username;
     socket.join(roomCode);
 
     // Send authoritative role assignment to the joining socket
@@ -41,6 +46,7 @@ export function registerSocketHandlers(io, socket) {
     // Broadcast current member list and active admin to room
     io.to(roomCode).emit(SOCKET_EVENTS.PRESENCE_SYNC, {
       members: result.membersList,
+      membersList: result.membersList,
       admin: result.admin,
     });
 
@@ -86,8 +92,12 @@ export function registerSocketHandlers(io, socket) {
   socket.on(SOCKET_EVENTS.CHANGE_VIDEO, (data) => {
     if (!currentRoom) return;
     if (!SyncService.isHost(currentRoom, socket.id)) return;
+    if (!data?.source || typeof data.source !== "string") return;
 
-    io.to(currentRoom).emit(SOCKET_EVENTS.VIDEO_CHANGED, data);
+    io.to(currentRoom).emit(SOCKET_EVENTS.VIDEO_CHANGED, {
+      roomType: data.roomType || "online",
+      source: data.source.trim(),
+    });
     logger.info(`[ROOM ${currentRoom}] Video changed by host`);
   });
 
@@ -156,26 +166,32 @@ export function registerSocketHandlers(io, socket) {
 
   // 7. CHAT MESSAGE
   socket.on(SOCKET_EVENTS.SEND_MESSAGE, (message) => {
-    if (!currentRoom || !currentUsername || !message) return;
+    if (!currentRoom || !currentUsername || typeof message !== "string") return;
+    const text = message.trim().slice(0, 500);
+    if (!text) return;
 
     socket.to(currentRoom).emit(SOCKET_EVENTS.NEW_MESSAGE, {
       username: currentUsername,
-      message: message.toString().slice(0, 500),
+      message: text,
     });
   });
 
   // 8. REACTIONS
   socket.on(SOCKET_EVENTS.SEND_REACTION, (emoji) => {
-    if (!currentRoom || !currentUsername) return;
+    if (!currentRoom || !currentUsername || typeof emoji !== "string") return;
+    const cleanEmoji = emoji.trim().slice(0, 16);
+    if (!cleanEmoji) return;
+
     socket.to(currentRoom).emit(SOCKET_EVENTS.NEW_REACTION, {
       username: currentUsername,
-      emoji,
+      emoji: cleanEmoji,
     });
   });
 
   // 9. LEAVE ROOM & DISCONNECT
-  socket.on(SOCKET_EVENTS.LEAVE_ROOM, async () => {
+  socket.on(SOCKET_EVENTS.LEAVE_ROOM, async (ack) => {
     await handleLeave(true);
+    if (typeof ack === "function") ack();
   });
 
   socket.on("disconnect", async (reason) => {

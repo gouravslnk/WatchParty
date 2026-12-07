@@ -95,7 +95,7 @@ export default function RoomView() {
     });
 
     // Presence events
-    socket.on("presence-sync", ({ membersList }) => setMembers(membersList || []));
+    socket.on("presence-sync", ({ members, membersList }) => setMembers(members || membersList || []));
     socket.on("user-joined", ({ username: u, membersList }) => {
       setMembers(membersList || []);
       if (u && username && u.trim().toLowerCase() !== username.trim().toLowerCase()) {
@@ -109,10 +109,21 @@ export default function RoomView() {
       }
     });
 
+    const cleanupAndExit = () => {
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem("wp_username");
+        sessionStorage.removeItem(`wp_host_token_${roomCode}`);
+      }
+      useUserStore.getState().reset();
+      chatStore.clearMessages();
+      socketStore.disconnect();
+      navigate("/", { replace: true });
+    };
+
     // Room ended by host
     socket.on("room-ended", () => {
       toast.error("The host ended the party.");
-      navigate("/", { replace: true });
+      cleanupAndExit();
     });
 
     // Reactions from others (ignore self echo)
@@ -143,7 +154,7 @@ export default function RoomView() {
           files: [{ type: "video", url: source }],
         };
       });
-      if (!isAdmin) {
+      if (!useUserStore.getState().isAdmin) {
         toast.info("The host changed the video.");
       }
     });
@@ -170,13 +181,7 @@ export default function RoomView() {
     // Kicked by host
     socket.on("kicked", ({ message }) => {
       toast.error(message || "You were removed from the room by the host.");
-      if (typeof window !== "undefined") {
-        sessionStorage.removeItem("wp_username");
-        sessionStorage.removeItem(`wp_host_token_${roomCode}`);
-      }
-      useUserStore.getState().reset();
-      socketStore.disconnect();
-      navigate("/", { replace: true });
+      cleanupAndExit();
     });
 
     // Member kicked notification
@@ -208,14 +213,23 @@ export default function RoomView() {
 
   const handleLeave = useCallback(async () => {
     const socket = socketStore.socket;
-    if (socket) {
-      socket.emit("leave-room");
+    if (socket?.connected) {
+      await new Promise((resolve) => {
+        const timeout = setTimeout(resolve, 300);
+        socket.emit("leave-room", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      });
+    }
+    if (typeof window !== "undefined") {
+      sessionStorage.removeItem(`wp_host_token_${roomCode}`);
     }
     socketStore.disconnect();
     useUserStore.getState().reset();
     chatStore.clearMessages();
     navigate("/", { replace: true });
-  }, [socketStore, chatStore, navigate]);
+  }, [roomCode, socketStore, chatStore, navigate]);
 
   const sendReaction = useCallback((emoji) => {
     socketStore.socket?.emit("send-reaction", emoji);

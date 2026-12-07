@@ -1,6 +1,15 @@
 import dotenv from "dotenv";
 dotenv.config();
 
+function parseCorsOrigin(rawOrigin) {
+  if (!rawOrigin || rawOrigin.trim() === "*") return "*";
+  const origins = rawOrigin
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  return origins.length === 1 ? origins[0] : origins;
+}
+
 export const ENV = {
   PORT: process.env.PORT || 3001,
   NODE_ENV: process.env.NODE_ENV || "development",
@@ -9,7 +18,7 @@ export const ENV = {
   SUPABASE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY,
   JWT_SECRET: process.env.JWT_SECRET || "watchparty-dev-secret-key-change-in-prod-2026",
   JWT_EXPIRY: process.env.JWT_EXPIRY || "7d",
-  CORS_ORIGIN: process.env.CORS_ORIGIN || "*",
+  CORS_ORIGIN: parseCorsOrigin(process.env.CORS_ORIGIN),
 };
 
 // Simple configuration sanity check

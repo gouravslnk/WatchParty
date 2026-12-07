@@ -8,8 +8,10 @@ export default function VideoPlayer({ room, isAdmin, socket }) {
   const [syncStatus, setSyncStatus] = useState("In sync");
   const [playing, setPlaying] = useState(false);
 
-  // Sync state refs to prevent re-entrant loops
+  // Sync state refs to prevent re-entrant loops and buffer early sync until player is ready
   const isUpdatingFromSocket = useRef(false);
+  const playerReadyRef = useRef(false);
+  const pendingSyncRef = useRef(null);
 
   const files = room?.files || [];
   const videoFile = useMemo(() => files.find(f => f.type === "video"), [files]);
@@ -79,7 +81,10 @@ export default function VideoPlayer({ room, isAdmin, socket }) {
 
   // Viewer receives remote playback updates from Host
   const applyRemoteState = useCallback((remoteIsPlaying, remoteCurrentTime) => {
-    if (!playerRef.current) return;
+    if (!playerRef.current || !playerReadyRef.current) {
+      pendingSyncRef.current = { remoteIsPlaying, remoteCurrentTime };
+      return;
+    }
     isUpdatingFromSocket.current = true;
 
     // Seek if viewer is out of sync by more than 1 second
@@ -172,8 +177,15 @@ export default function VideoPlayer({ room, isAdmin, socket }) {
   };
 
   const handleReady = () => {
+    playerReadyRef.current = true;
     setLoading(false);
     setSyncStatus(isAdmin ? "You control playback" : "In sync");
+
+    if (!isAdmin && pendingSyncRef.current) {
+      const { remoteIsPlaying, remoteCurrentTime } = pendingSyncRef.current;
+      pendingSyncRef.current = null;
+      applyRemoteState(remoteIsPlaying, remoteCurrentTime);
+    }
   };
 
   const handleError = (e) => {
