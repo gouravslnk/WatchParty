@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { supabase } from "../lib/supabase";
+import { getRoom } from "../lib/api";
 import { useSocketStore, useUserStore, useChatStore } from "../stores";
-import { getCurrentTime } from "../lib/rooms";
+import { getCurrentTime, normalizeRoomCode } from "../lib/rooms";
 import VideoPlayer from "../components/VideoPlayer";
 import Sidebar from "../components/Sidebar";
 import { MessageSquare, X } from "lucide-react";
 
 export default function RoomView() {
-  const { roomCode } = useParams();
+  const { roomCode: rawRoomCode } = useParams();
+  const roomCode = normalizeRoomCode(rawRoomCode || "");
   const navigate = useNavigate();
 
   const socketStore = useSocketStore();
@@ -37,24 +38,18 @@ export default function RoomView() {
     }
 
     const fetchRoom = async () => {
-      const { data, error: dbErr } = await supabase
-        .from("rooms")
-        .select("*")
-        .eq("roomCode", roomCode)
-        .maybeSingle();
+      try {
+        const { room: data } = await getRoom(roomCode);
+        setRoom(data);
 
-      if (dbErr || !data) {
+        // Only tab possessing secret hostToken can be tentatively considered host until socket verifies
+        const hasHostToken = typeof window !== "undefined" && Boolean(sessionStorage.getItem(`wp_host_token_${roomCode}`));
+        setIsAdmin(hasHostToken);
+        setLoading(false);
+      } catch {
         setError("Room not found or has ended.");
         setLoading(false);
-        return;
       }
-
-      setRoom(data);
-
-      // Only tab possessing secret hostToken can be tentatively considered host until socket verifies
-      const hasHostToken = typeof window !== "undefined" && Boolean(sessionStorage.getItem(`wp_host_token_${roomCode}`));
-      setIsAdmin(hasHostToken);
-      setLoading(false);
     };
 
     fetchRoom();
@@ -69,13 +64,13 @@ export default function RoomView() {
     const hostToken = typeof window !== "undefined" ? sessionStorage.getItem(`wp_host_token_${roomCode}`) : null;
 
     const onConnect = () => {
-      socket.emit("join-room", { roomCode, username, hostToken });
+      const latestToken = typeof window !== "undefined" ? sessionStorage.getItem(`wp_host_token_${roomCode}`) : hostToken;
+      socket.emit("join-room", { roomCode, username, hostToken: latestToken });
     };
 
+    socket.on("connect", onConnect);
     if (socket.connected) {
       onConnect();
-    } else {
-      socket.once("connect", onConnect);
     }
 
     // Server-authoritative role assignment (Sole Source of Truth)
@@ -193,6 +188,7 @@ export default function RoomView() {
     });
 
     return () => {
+      socket.off("connect", onConnect);
       socket.off("role-assignment");
       socket.off("join-error");
       socket.off("presence-sync");

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate, Link, useSearchParams } from "react-router-dom";
 import { ArrowLeft, DoorOpen, Loader2 } from "lucide-react";
-import { supabase } from "../lib/supabase";
+import { getRoom } from "../lib/api";
 import { useUserStore } from "../stores";
 import { normalizeRoomCode } from "../lib/rooms";
 
@@ -32,17 +32,14 @@ export default function JoinRoomView() {
     }
 
     setLoading(true);
-    const { data, error: dbErr } = await supabase
-      .from("rooms")
-      .select("roomCode, admin")
-      .eq("roomCode", roomCode)
-      .maybeSingle();
-    setLoading(false);
-
-    if (dbErr || !data) {
+    try {
+      await getRoom(roomCode);
+    } catch {
+      setLoading(false);
       setError("No active room found with that code.");
       return;
     }
+    setLoading(false);
 
     // A joiner cannot become host simply by entering the admin's name.
     // Only a tab possessing the secret hostToken for this room is recognized as host.

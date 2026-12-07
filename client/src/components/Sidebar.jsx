@@ -4,7 +4,7 @@ import {
   Copy, Check, Crown, Link as LinkIcon, LogOut, Users, Video, X,
   Loader2, Send, MessageSquare, UserX
 } from "lucide-react";
-import { supabase } from "../lib/supabase";
+import { updateRoomVideo } from "../lib/api";
 import { useChatStore } from "../stores";
 
 export default function Sidebar({
@@ -67,15 +67,22 @@ export default function Sidebar({
       return;
     }
 
-    setChangingVideo(true);
-    const { error } = await supabase
-      .from("rooms")
-      .update({ roomType: "online", files: [{ type: "video", url }] })
-      .eq("roomCode", room.roomCode);
-    setChangingVideo(false);
+    const hostToken = typeof window !== "undefined"
+      ? sessionStorage.getItem(`wp_host_token_${room.roomCode}`)
+      : null;
 
-    if (error) {
-      toast.error("Failed to change video.");
+    if (!hostToken) {
+      toast.error("Missing host authorization token.");
+      return;
+    }
+
+    setChangingVideo(true);
+    try {
+      await updateRoomVideo(room.roomCode, url, hostToken);
+      setChangingVideo(false);
+    } catch (err) {
+      setChangingVideo(false);
+      toast.error(err.message || "Failed to change video.");
       return;
     }
 

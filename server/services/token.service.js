@@ -19,24 +19,30 @@ export function signHostToken({ roomCode, username }) {
 }
 
 /**
- * Verify a given host token against roomCode and optional username
- * Supports both modern JWT signatures and legacy session tokens during migration
+ * Verify a host JWT and return its decoded payload if valid for roomCode and optional username
  */
-export function verifyHostToken(token, expectedRoomCode, expectedUsername = null) {
-  if (!token || typeof token !== "string") return false;
+export function decodeVerifiedHostToken(token, expectedRoomCode, expectedUsername = null) {
+  if (!token || typeof token !== "string") return null;
 
-  // 1. Try JWT verification
   try {
     const decoded = jwt.verify(token, ENV.JWT_SECRET);
-    if (decoded.roomCode !== expectedRoomCode) return false;
-    if (decoded.role !== ROLES.HOST) return false;
-    if (expectedUsername && decoded.username.toLowerCase() !== expectedUsername.toLowerCase()) {
-      return false;
+    if (!decoded || typeof decoded !== "object") return null;
+    if (decoded.roomCode !== expectedRoomCode) return null;
+    if (decoded.role !== ROLES.HOST) return null;
+    if (typeof decoded.username !== "string" || !decoded.username.trim()) return null;
+    if (expectedUsername && decoded.username.trim().toLowerCase() !== expectedUsername.trim().toLowerCase()) {
+      return null;
     }
-    return true;
+    return decoded;
   } catch (err) {
-    // If not a valid JWT, check legacy format fallback (e.g. legacy random strings during transition)
-    logger.debug(`Token JWT verification fallback: ${err.message}`);
-    return false;
+    logger.debug(`Token JWT verification failed: ${err.message}`);
+    return null;
   }
+}
+
+/**
+ * Verify a given host token against roomCode and optional username
+ */
+export function verifyHostToken(token, expectedRoomCode, expectedUsername = null) {
+  return Boolean(decodeVerifiedHostToken(token, expectedRoomCode, expectedUsername));
 }

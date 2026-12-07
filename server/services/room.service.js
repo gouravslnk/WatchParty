@@ -5,27 +5,100 @@ import { logger } from "../utils/logger.js";
 
 export class RoomService {
   /**
-   * Ensure room is loaded into memory, populating admin from database if needed
+   * Verify that a provided token is a valid host JWT for the room's current authoritative admin
    */
-  static async getOrInitRoom(roomCode, initialHostToken = null) {
+  static isValidHostJwtForRoom(room, roomCode, username, hostToken) {
+    if (!room || !hostToken || !username) return false;
+    if (!verifyHostToken(hostToken, roomCode, username)) return false;
+
+    if (
+      !room.adminUsername ||
+      room.adminUsername.trim().toLowerCase() !== username.trim().toLowerCase()
+    ) {
+      return false;
+    }
+
+    if (room.hostToken && room.hostToken !== hostToken) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Create a room in Supabase, initialize in-memory state, and mint the authoritative host JWT
+   */
+  static async createRoom({ roomCode, roomName, username, videoUrl }) {
+    const files = [{ type: "video", url: videoUrl }];
+
+    const { data, error } = await supabase
+      .from("rooms")
+      .insert([{
+        roomCode,
+        roomName,
+        roomType: "online",
+        admin: username,
+        files,
+      }])
+      .select("*")
+      .single();
+
+    if (error) {
+      return { error };
+    }
+
+    const hostToken = signHostToken({ roomCode, username });
+    roomModel.create(roomCode, {
+      adminUsername: username,
+      hostToken,
+    });
+
+    logger.info(`[ROOM ${roomCode}] Created by "${username}" with JWT host auth`);
+
+    return {
+      room: data,
+      hostToken,
+    };
+  }
+
+  /**
+   * Update the active video stream URL for a room in Supabase
+   */
+  static async updateRoomVideo({ roomCode, videoUrl }) {
+    const files = [{ type: "video", url: videoUrl }];
+
+    const { data, error } = await supabase
+      .from("rooms")
+      .update({ roomType: "online", files })
+      .eq("roomCode", roomCode)
+      .select("*")
+      .maybeSingle();
+
+    if (error || !data) {
+      return { error: error?.message || "Failed to update video stream." };
+    }
+
+    return { room: data };
+  }
+
+  /**
+   * Ensure an existing room is loaded into memory from Supabase
+   */
+  static async getOrInitRoom(roomCode) {
     if (!roomModel.has(roomCode)) {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("rooms")
         .select("admin")
         .eq("roomCode", roomCode)
         .maybeSingle();
 
-      const adminUser = data?.admin || null;
-      let hostToken = initialHostToken;
-
-      // If no hostToken provided, generate a signed JWT for the admin
-      if (!hostToken && adminUser) {
-        hostToken = signHostToken({ roomCode, username: adminUser });
+      if (error || !data) {
+        return null;
       }
 
       roomModel.create(roomCode, {
-        adminUsername: adminUser,
-        hostToken,
+        adminUsername: data.admin || null,
+        hostToken: null,
       });
     }
 
@@ -33,22 +106,21 @@ export class RoomService {
   }
 
   /**
-   * Process a user joining a room
+   * Process a user joining a room (JWT is the sole source of truth for host privileges)
    */
   static async handleUserJoin({ roomCode, username, socketId, hostToken }) {
-    const room = await this.getOrInitRoom(roomCode, hostToken);
+    const room = await this.getOrInitRoom(roomCode);
+    if (!room) {
+      return { error: "Room not found or has ended." };
+    }
+
     const trimmedUser = username.trim();
+    const isAuthorizedHost = this.isValidHostJwtForRoom(room, roomCode, trimmedUser, hostToken);
 
     // 1. Check duplicate nickname
     const isNicknameTaken = roomModel.isNicknameTaken(roomCode, trimmedUser, socketId);
     if (isNicknameTaken) {
-      // Allow reconnecting host with matching token to reclaim
-      const isReconnectingHost = Boolean(
-        hostToken &&
-        (verifyHostToken(hostToken, roomCode, trimmedUser) || hostToken === room.hostToken)
-      );
-
-      if (isReconnectingHost) {
+      if (isAuthorizedHost) {
         const existingSocketId = roomModel.findSocketByUsername(roomCode, trimmedUser);
         if (existingSocketId) {
           roomModel.removeMember(roomCode, existingSocketId);
@@ -63,41 +135,13 @@ export class RoomService {
     // Register member in room
     roomModel.addMember(roomCode, socketId, trimmedUser);
 
-    // 2. Authoritative Single Host Assignment
+    // 2. Authoritative Single Host Assignment (JWT-only, no username fallback)
     let isThisSocketHost = false;
-
-    // A) Secret Host Token Match (via cryptographically signed JWT or memory token)
-    const tokenMatches = Boolean(
-      hostToken &&
-      (verifyHostToken(hostToken, roomCode, trimmedUser) || hostToken === room.hostToken)
-    );
-
-    if (tokenMatches) {
+    if (isAuthorizedHost) {
       room.hostToken = hostToken;
       room.adminSocketId = socketId;
       room.adminUsername = trimmedUser;
       isThisSocketHost = true;
-    } else if (!room.adminSocketId && room.adminUsername) {
-      // B) Reconnect by username if room has no active host socket
-      if (room.adminUsername.trim().toLowerCase() === trimmedUser.toLowerCase()) {
-        const newJwtToken = signHostToken({ roomCode, username: trimmedUser });
-        room.hostToken = newJwtToken;
-        room.adminSocketId = socketId;
-        isThisSocketHost = true;
-      }
-    } else if (!room.adminSocketId && !room.adminUsername) {
-      // C) First-ever joiner becomes host
-      const newJwtToken = signHostToken({ roomCode, username: trimmedUser });
-      room.hostToken = newJwtToken;
-      room.adminSocketId = socketId;
-      room.adminUsername = trimmedUser;
-      isThisSocketHost = true;
-
-      // Persist admin to Supabase
-      await supabase
-        .from("rooms")
-        .update({ admin: trimmedUser })
-        .eq("roomCode", roomCode);
     }
 
     const membersList = roomModel.getMembers(roomCode);
@@ -127,25 +171,30 @@ export class RoomService {
       return { error: `Member "${targetUsername}" is no longer in the room.` };
     }
 
+    if (targetSocketId === requestingSocketId) {
+      return { error: "You are already the host." };
+    }
+
+    const canonicalTargetUsername = room.members.get(targetSocketId) || targetUsername.trim();
     const previousHost = room.adminUsername;
-    const newHostJwt = signHostToken({ roomCode, username: targetUsername });
+    const newHostJwt = signHostToken({ roomCode, username: canonicalTargetUsername });
 
     room.hostToken = newHostJwt;
     room.adminSocketId = targetSocketId;
-    room.adminUsername = targetUsername;
+    room.adminUsername = canonicalTargetUsername;
 
     // Persist to Supabase
     await supabase
       .from("rooms")
-      .update({ admin: targetUsername })
+      .update({ admin: canonicalTargetUsername })
       .eq("roomCode", roomCode);
 
-    logger.info(`[ROOM ${roomCode}] Host transferred from ${previousHost} to ${targetUsername}`);
+    logger.info(`[ROOM ${roomCode}] Host transferred from ${previousHost} to ${canonicalTargetUsername}`);
 
     return {
       success: true,
       previousHost,
-      newHost: targetUsername,
+      newHost: canonicalTargetUsername,
       targetSocketId,
       newHostToken: newHostJwt,
     };

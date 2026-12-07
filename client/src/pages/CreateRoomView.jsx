@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { ArrowLeft, Copy, Film, Loader2, RefreshCw, Video } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "../lib/supabase";
+import { createRoom } from "../lib/api";
 import { useUserStore } from "../stores";
 import { createRoomCode, normalizeRoomCode } from "../lib/rooms";
 
@@ -44,31 +44,26 @@ export default function CreateRoomView() {
       return;
     }
 
-    const files = [{ type: "video", url }];
+    try {
+      const { hostToken } = await createRoom({
+        username,
+        roomName,
+        roomCode,
+        videoUrl: url,
+      });
 
-    const { error: dbErr } = await supabase.from("rooms").insert([{
-      roomCode,
-      roomName,
-      roomType: "online",
-      admin: username,
-      files,
-    }]);
+      sessionStorage.setItem(`wp_host_token_${roomCode}`, hostToken);
+      sessionStorage.setItem("wp_username", username);
+      localStorage.removeItem(`wp_host_${roomCode}`);
 
-    if (dbErr) {
+      setUsername(username);
+      setIsAdmin(true);
+
+      navigate(`/room/${roomCode}`);
+    } catch (apiErr) {
       setLoading(false);
-      setError(dbErr.code === "23505" ? "Room code already taken — refresh to get a new one." : dbErr.message);
-      return;
+      setError(apiErr.message || "Failed to create room.");
     }
-
-    const hostToken = window.crypto?.randomUUID?.() || (Date.now().toString(36) + Math.random().toString(36).slice(2));
-    sessionStorage.setItem(`wp_host_token_${roomCode}`, hostToken);
-    sessionStorage.setItem("wp_username", username);
-    localStorage.removeItem(`wp_host_${roomCode}`);
-    
-    setUsername(username);
-    setIsAdmin(true);
-
-    navigate(`/room/${roomCode}`);
   };
 
   return (

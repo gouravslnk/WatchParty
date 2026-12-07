@@ -4,8 +4,9 @@ dotenv.config();
 export const ENV = {
   PORT: process.env.PORT || 3001,
   NODE_ENV: process.env.NODE_ENV || "development",
-  SUPABASE_URL: process.env.VITE_SUPABASE_URL,
-  SUPABASE_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+  SUPABASE_URL: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
+  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  SUPABASE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY,
   JWT_SECRET: process.env.JWT_SECRET || "watchparty-dev-secret-key-change-in-prod-2026",
   JWT_EXPIRY: process.env.JWT_EXPIRY || "7d",
   CORS_ORIGIN: process.env.CORS_ORIGIN || "*",
@@ -13,5 +14,7 @@ export const ENV = {
 
 // Simple configuration sanity check
 if (!ENV.SUPABASE_URL || !ENV.SUPABASE_KEY) {
-  console.warn("[Config Warning] VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY is missing from environment variables.");
+  console.warn("[Config Warning] SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing from environment variables.");
+} else if (!ENV.SUPABASE_SERVICE_ROLE_KEY) {
+  console.warn("[Config Warning] SUPABASE_SERVICE_ROLE_KEY is not set; falling back to anon key. Set SUPABASE_SERVICE_ROLE_KEY to enforce strict RLS.");
 }

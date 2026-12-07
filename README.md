@@ -176,12 +176,15 @@ create table public.rooms (
 -- Enable Row Level Security (RLS)
 alter table public.rooms enable row level security;
 
--- Allow public read and write access for active rooms
-create policy "Allow public access to rooms"
+-- Lock down direct public/anon client access (all reads/writes go through the Express server using service_role)
+drop policy if exists "Allow public access to rooms" on public.rooms;
+revoke all on table public.rooms from anon, authenticated;
+create policy "Deny direct public access to rooms"
   on public.rooms
   for all
-  using (true)
-  with check (true);
+  to anon, authenticated
+  using (false)
+  with check (false);
 ```
 
 ---

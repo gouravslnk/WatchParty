@@ -11,7 +11,8 @@ export function registerSocketHandlers(io, socket) {
   logger.info(`[+] Client connected: ${socket.id}`);
 
   // 1. JOIN ROOM
-  socket.on(SOCKET_EVENTS.JOIN_ROOM, async ({ roomCode, username, hostToken }) => {
+  socket.on(SOCKET_EVENTS.JOIN_ROOM, async ({ roomCode: rawRoomCode, username, hostToken }) => {
+    const roomCode = typeof rawRoomCode === "string" ? rawRoomCode.trim().toUpperCase() : "";
     if (!roomCode || !username) return;
 
     const result = await RoomService.handleUserJoin({
@@ -72,6 +73,9 @@ export function registerSocketHandlers(io, socket) {
 
   // 3. HOST -> SERVER -> NEW CLIENT: State sync response
   socket.on(SOCKET_EVENTS.VIDEO_STATE_RESPONSE, ({ requestingSocketId, currentTime, isPlaying }) => {
+    if (!currentRoom || !requestingSocketId) return;
+    if (!SyncService.isHost(currentRoom, socket.id)) return;
+
     io.to(requestingSocketId).emit(SOCKET_EVENTS.SYNC_VIDEO_STATE, {
       currentTime,
       isPlaying,
